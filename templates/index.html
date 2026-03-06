@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ค้นหาไฟล์ที่มีเนื้อหาคล้ายกัน</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>🔍 ค้นหาไฟล์ที่มีเนื้อหาคล้ายกัน</h1>
+            <p class="subtitle">อัปโหลดไฟล์เพื่อค้นหาไฟล์ที่มีเนื้อหาใกล้เคียงกันในเซิร์ฟเวอร์</p>
+        </header>
+
+        <div class="main-content">
+            <!-- Step 1: Upload File -->
+            <section class="card">
+                <h2>ขั้นตอนที่ 1: อัปโหลดไฟล์</h2>
+                <div class="upload-area" id="uploadArea">
+                    <input type="file" id="fileInput" accept=".pdf,.doc,.docx,.txt" style="display: none;">
+                    <div class="upload-content">
+                        <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                            <polyline points="17 8 12 3 7 8"></polyline>
+                            <line x1="12" y1="3" x2="12" y2="15"></line>
+                        </svg>
+                        <p>คลิกเพื่อเลือกไฟล์หรือลากไฟล์มาวางที่นี่</p>
+                        <p class="file-info">รองรับ: PDF, DOC, DOCX, TXT</p>
+                    </div>
+                </div>
+                <div id="fileInfo" class="file-info-display" style="display: none;">
+                    <span id="fileName"></span>
+                    <button onclick="clearFile()" class="btn-clear">✕</button>
+                </div>
+            </section>
+
+            <!-- Step 2: Search Settings -->
+            <section class="card">
+                <h2>ขั้นตอนที่ 2: ตั้งค่าการค้นหา</h2>
+                <div class="form-group">
+                    <label for="searchPath">Path ที่ต้องการค้นหา:</label>
+                    <input type="text" id="searchPath" placeholder="เช่น \\server\share หรือ C:\Users\Documents" 
+                           value="C:\Users\admin\Desktop\findfiles">
+                    <small>ระบุ path ของเซิร์ฟเวอร์หรือไดเรกทอรีที่ต้องการค้นหา</small>
+                </div>
+
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="minSimilarity">ระดับความคล้ายคลึงกันขั้นต่ำ:</label>
+                        <input type="range" id="minSimilarity" min="0" max="100" value="50" 
+                               oninput="updateSimilarityValue(this.value)">
+                        <div class="range-value">
+                            <span id="similarityValue">50%</span>
+                        </div>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="method">วิธีการเปรียบเทียบ:</label>
+                        <select id="method">
+                            <option value="tfidf">TF-IDF (แนะนำ)</option>
+                            <option value="jaccard">Jaccard Similarity</option>
+                            <option value="combined">Combined (TF-IDF + Jaccard)</option>
+                        </select>
+                    </div>
+                </div>
+
+                <button onclick="startSearch()" class="btn-primary" id="searchBtn" disabled>
+                    🔍 เริ่มค้นหา
+                </button>
+            </section>
+
+            <!-- Loading -->
+            <div id="loading" class="loading" style="display: none;">
+                <div class="spinner"></div>
+                <p>กำลังค้นหาไฟล์...</p>
+                <p id="progressText" class="progress-text">กรุณารอสักครู่...</p>
+                <div class="progress-bar-container">
+                    <div class="progress-bar" id="progressBar"></div>
+                </div>
+            </div>
+
+            <!-- Results -->
+            <section id="resultsSection" class="card" style="display: none;">
+                <h2>ผลลัพธ์</h2>
+                <div class="results-header">
+                    <p>พบไฟล์ที่คล้ายกัน: <strong id="resultCount">0</strong> ไฟล์</p>
+                    <p>สแกนไฟล์ทั้งหมด: <strong id="filesScanned">0</strong> ไฟล์</p>
+                </div>
+                <div id="resultsList"></div>
+            </section>
+        </div>
+    </div>
+
+    <script>
+        let uploadedFileName = null;
+
+        // File upload handling
+        const uploadArea = document.getElementById('uploadArea');
+        const fileInput = document.getElementById('fileInput');
+        const fileInfo = document.getElementById('fileInfo');
+        const fileName = document.getElementById('fileName');
+        const searchBtn = document.getElementById('searchBtn');
+
+        uploadArea.addEventListener('click', () => fileInput.click());
+        uploadArea.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            uploadArea.classList.add('drag-over');
+        });
+        uploadArea.addEventListener('dragleave', () => {
+            uploadArea.classList.remove('drag-over');
+        });
+        uploadArea.addEventListener('drop', (e) => {
+            e.preventDefault();
+            uploadArea.classList.remove('drag-over');
+            const files = e.dataTransfer.files;
+            if (files.length > 0) {
+                handleFile(files[0]);
+            }
+        });
+
+        fileInput.addEventListener('change', (e) => {
+            if (e.target.files.length > 0) {
+                handleFile(e.target.files[0]);
+            }
+        });
+
+        function handleFile(file) {
+            if (!file.name.match(/\.(pdf|doc|docx|txt)$/i)) {
+                alert('กรุณาเลือกไฟล์ PDF, DOC, DOCX หรือ TXT เท่านั้น');
+                return;
+            }
+
+            const formData = new FormData();
+            formData.append('file', file);
+
+            uploadArea.style.display = 'none';
+            fileInfo.style.display = 'flex';
+            fileName.textContent = file.name;
+
+            fetch('/upload', {
+                method: 'POST',
+                body: formData
+            })
+            .then(response => response.json())
+            .then(data => {
+                if (data.success) {
+                    uploadedFileName = data.filename;
+                    searchBtn.disabled = false;
+                } else {
+                    alert('เกิดข้อผิดพลาด: ' + data.error);
+                    clearFile();
+                }
+            })
+            .catch(error => {
+                console.error('Error:', error);
+                alert('เกิดข้อผิดพลาดในการอัปโหลด');
+                clearFile();
+            });
+        }
+
+        function clearFile() {
+            uploadedFileName = null;
+            fileInput.value = '';
+            uploadArea.style.display = 'block';
+            fileInfo.style.display = 'none';
+            searchBtn.disabled = true;
+        }
+
+        function updateSimilarityValue(value) {
+            document.getElementById('similarityValue').textContent = value + '%';
+        }
+
+        function startSearch() {
+            const searchPath = document.getElementById('searchPath').value.trim();
+            const minSimilarity = document.getElementById('minSimilarity').value / 100;
+            const method = document.getElementById('method').value;
+
+            if (!uploadedFileName) {
+                alert('กรุณาอัปโหลดไฟล์ก่อน');
+                return;
+            }
+
+            if (!searchPath) {
+                alert('กรุณาระบุ path ที่ต้องการค้นหา');
+                return;
+            }
+
+            // Show loading
+            document.getElementById('loading').style.display = 'block';
+            document.getElementById('resultsSection').style.display = 'none';
+            searchBtn.disabled = true;
+
+            // เริ่มต้น progress animation
+            let progressInterval = setInterval(() => {
+                const progressBar = document.getElementById('progressBar');
+                const currentWidth = parseInt(progressBar.style.width) || 0;
+                if (currentWidth < 90) {
+                    progressBar.style.width = (currentWidth + 2) + '%';
+                }
+            }, 500);
+
+            fetch('/search', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    search_path: searchPath,
+                    uploaded_file: uploadedFileName,
+                    min_similarity: minSimilarity,
+                    method: method
+                })
+            })
+            .then(response => response.json())
+            .then(data => {
+                clearInterval(progressInterval);
+                document.getElementById('progressBar').style.width = '100%';
+                
+                setTimeout(() => {
+                    document.getElementById('loading').style.display = 'none';
+                    searchBtn.disabled = false;
+                    document.getElementById('progressBar').style.width = '0%';
+
+                    if (data.success) {
+                        displayResults(data);
+                    } else {
+                        alert('เกิดข้อผิดพลาด: ' + data.error);
+                    }
+                }, 300);
+            })
+            .catch(error => {
+                clearInterval(progressInterval);
+                console.error('Error:', error);
+                document.getElementById('loading').style.display = 'none';
+                searchBtn.disabled = false;
+                document.getElementById('progressBar').style.width = '0%';
+                alert('เกิดข้อผิดพลาดในการค้นหา: ' + error.message);
+            });
+        }
+
+        function displayResults(data) {
+            const resultsSection = document.getElementById('resultsSection');
+            const resultsList = document.getElementById('resultsList');
+            const resultCount = document.getElementById('resultCount');
+            const filesScanned = document.getElementById('filesScanned');
+
+            resultCount.textContent = data.count;
+            filesScanned.textContent = data.files_scanned;
+            resultsSection.style.display = 'block';
+
+            if (data.results.length === 0) {
+                resultsList.innerHTML = '<p class="no-results">ไม่พบไฟล์ที่คล้ายกัน</p>';
+                return;
+            }
+
+            let html = '';
+            data.results.forEach((file, index) => {
+                html += `
+                    <div class="result-item">
+                        <div class="result-header">
+                            <span class="result-number">#${index + 1}</span>
+                            <span class="result-similarity">${file.similarity}% คล้ายกัน</span>
+                        </div>
+                        <div class="result-content">
+                            <h3>${file.name}</h3>
+                            <p class="result-path">${file.path}</p>
+                            <div class="result-meta">
+                                <span>ขนาด: ${file.size_mb} MB</span>
+                            </div>
+                            ${file.keywords && file.keywords.length > 0 ? 
+                                `<div class="keywords">
+                                    <strong>คำสำคัญ:</strong> ${file.keywords.join(', ')}
+                                </div>` : ''}
+                        </div>
+                    </div>
+                `;
+            });
+
+            resultsList.innerHTML = html;
+        }
+    </script>
+</body>
+</html>
